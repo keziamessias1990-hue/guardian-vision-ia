@@ -84,10 +84,7 @@ class GuardianApi {
   static Future<({List<String> sources, int revision})> protectionPolicy(
     String token,
   ) async {
-    final response = await http.get(
-      Uri.parse('$baseUrl/device/protection'),
-      headers: {'Authorization': 'Bearer $token'},
-    ).timeout(const Duration(seconds: 8));
+    final response = await _protectionRequest('GET', 'device/protection', token);
     if (response.statusCode != 200)
       throw GuardianAlertException(response.statusCode);
     final data = jsonDecode(response.body) as Map<String, dynamic>;
@@ -99,18 +96,37 @@ class GuardianApi {
 
   static Future<void> reportProtection(
       String token, String status, int revision) async {
-    final response = await http
-        .post(
-          Uri.parse('$baseUrl/device/protection/status'),
-          headers: {
-            'Authorization': 'Bearer $token',
-            'Content-Type': 'application/json'
-          },
-          body: jsonEncode({'status': status, 'revision': revision}),
-        )
-        .timeout(const Duration(seconds: 8));
+    final response = await _protectionRequest(
+      'POST', 'device/protection/status', token,
+      body: {'status': status, 'revision': revision},
+    );
     if (response.statusCode != 201)
       throw GuardianAlertException(response.statusCode);
+  }
+
+  static Future<http.Response> _protectionRequest(
+    String method, String path, String token, {Map<String, Object>? body}
+  ) async {
+    final uri = Uri.parse('$baseUrl/$path');
+    if (uri.scheme != 'https' &&
+        !(kDebugMode && uri.scheme == 'http' && uri.host == '10.0.2.2')) {
+      throw StateError('Use HTTPS para sincronizar a proteção');
+    }
+    final client = http.Client();
+    try {
+      final request = http.Request(method, uri)
+        ..followRedirects = false
+        ..headers['Authorization'] = 'Bearer $token';
+      if (body != null) {
+        request.headers['Content-Type'] = 'application/json';
+        request.body = jsonEncode(body);
+      }
+      return await client.send(request)
+          .then(http.Response.fromStream)
+          .timeout(const Duration(seconds: 8));
+    } finally {
+      client.close();
+    }
   }
 
   static Future<void> notificationAlert({
@@ -119,12 +135,13 @@ class GuardianApi {
     required String category,
     required String severity,
     required DateTime occurredAt,
+    required String eventId,
   }) =>
       _sendAlert(childId, deviceToken, category, severity, occurredAt,
-          'guardian-kids-notification');
+          'guardian-kids-notification', eventId: eventId);
 
   static Future<void> _sendAlert(String childId, String token, String category,
-      String severity, DateTime occurredAt, String source) async {
+      String severity, DateTime occurredAt, String source, {String? eventId}) async {
     final uri = Uri.parse('$baseUrl/alerts');
     if (source == 'guardian-kids-notification' &&
         uri.scheme != 'https' &&
@@ -146,10 +163,10 @@ class GuardianApi {
           'occurredAt': occurredAt.toUtc().toIso8601String(),
           'confirmationState': 'pending',
           'source': source,
+          if (eventId != null) 'eventId': eventId,
         });
       final response =
           await client.send(request).timeout(const Duration(seconds: 10));
-      await response.stream.drain<void>().timeout(const Duration(seconds: 10));
       if (response.statusCode != 201)
         throw GuardianAlertException(response.statusCode);
     } finally {

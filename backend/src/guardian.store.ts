@@ -9,7 +9,7 @@ type Child = { protectionSources?: string[]; protectionRevision?: number; protec
 type Pair = { childId: string; parentId: string; hash: string; expiresAt: number; used: boolean };
 type Session = { parentId: string; hash: string; expiresAt: number };
 type Device = { childId: string; hash: string; createdAt: string; revoked: boolean };
-type Alert = { id: string; childId: string; category: string; severity: string; occurredAt: string; confirmationState: string; source: string; contested: boolean };
+type Alert = { id: string; deliveryKey?: string; childId: string; category: string; severity: string; occurredAt: string; confirmationState: string; source: string; contested: boolean };
 type State = { parents: Parent[]; children: Child[]; pairings: Pair[]; sessions: Session[]; devices: Device[]; alerts: Alert[] };
 const empty = (): State => ({ parents: [], children: [], pairings: [], sessions: [], devices: [], alerts: [] });
 const allowed = (value: unknown, keys: string[]) => {
@@ -205,7 +205,7 @@ export class GuardianStore {
     child.status = 'pending'; delete child.protectionReport; this.save(); return { revoked: true };
   }
   createAlert(authorization: string | undefined, body: any) {
-    allowed(body, ['childId', 'category', 'severity', 'occurredAt', 'confirmationState', 'source']);
+    allowed(body, ['childId', 'category', 'severity', 'occurredAt', 'confirmationState', 'source', 'eventId']);
     const childId = requireText(body.childId);
     const deviceToken = authorization?.match(/^Bearer (\S+)$/)?.[1];
     const device = deviceToken && this.state.devices.find(d => d.hash === hash(deviceToken) && !d.revoked && d.childId === childId);
@@ -214,16 +214,42 @@ export class GuardianStore {
       !['low', 'medium', 'high'].includes(body.severity) || body.confirmationState !== 'pending' || !['guardian-kids-local', 'guardian-kids-notification'].includes(body.source)) throw new BadRequestException('Categoria, severidade, origem ou estado inválido');
     const occurredAt = requireText(body.occurredAt, 50);
     if (!Number.isFinite(Date.parse(occurredAt)) || Math.abs(Date.now() - Date.parse(occurredAt)) > 24 * 60 * 60 * 1000) throw new BadRequestException('Horário inválido');
-    const alert: Alert = { id: randomUUID(), childId, category: body.category, severity: body.severity, occurredAt, confirmationState: 'pending', source: body.source, contested: false };
-    this.state.alerts.push(alert); this.save(); return alert;
+    let deliveryKey: string | undefined;
+    if (body.eventId !== undefined) {
+      if (body.source !== 'guardian-kids-notification' || typeof body.eventId !== 'string' ||
+          !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(body.eventId)) {
+        throw new BadRequestException('Identificador de entrega inválido');
+      }
+      deliveryKey = hash(`${device.hash}:${body.eventId}`);
+      const existing = this.state.alerts.find(alert => alert.deliveryKey === deliveryKey);
+      if (existing) {
+        if (existing.category !== body.category || existing.severity !== body.severity || existing.occurredAt !== occurredAt) {
+          throw new HttpException('Identificador de entrega já utilizado', 409);
+        }
+        return this.publicAlert(existing);
+      }
+    }
+
+    const alert: Alert = { id: randomUUID(), deliveryKey, childId, category: body.category, severity: body.severity, occurredAt, confirmationState: 'pending', source: body.source, contested: false };
+    this.state.alerts.push(alert);
+    try {
+      this.save();
+    } catch (error) {
+      this.state.alerts.pop();
+      throw error;
+    }
+    return this.publicAlert(alert);
+  }
+  private publicAlert({ deliveryKey: _deliveryKey, ...alert }: Alert) {
+    return alert;
   }
   alerts(parentId: string) {
     const ids = new Set(this.children(parentId).map(c => c.id));
-    return this.state.alerts.filter(a => ids.has(a.childId)).reverse();
+    return this.state.alerts.filter(a => ids.has(a.childId)).reverse().map(alert => this.publicAlert(alert));
   }
   contest(parentId: string, alertId: string) {
     const alert = this.state.alerts.find(a => a.id === alertId);
     if (!alert || !this.state.children.some(c => c.id === alert.childId && c.parentId === parentId)) throw new ForbiddenException('Alerta fora da família');
-    alert.contested = true; this.save(); return alert;
+    alert.contested = true; this.save(); return this.publicAlert(alert);
   }
 }

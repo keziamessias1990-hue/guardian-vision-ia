@@ -278,6 +278,16 @@ class _NotificationSettingsState extends State<NotificationSettings>
           'horário associados ao seu perfil. O texto da mensagem fica fora do alerta. '
           'A pausa no app exige a senha do responsável. O Android controla o acesso às notificações.',
         ),
+        if (_status.policyStatus == 'unavailable')
+          const Text('Sem comunicação com a API de proteção.'),
+        if (_status.policyStatus == 'rejected')
+          const Text('A API recusou a atualização da proteção.'),
+        if (active && _status.deliveryStatus == 'retrying')
+          const Text('Tentando enviar um alerta novamente.'),
+        if (active && _status.deliveryStatus == 'failed')
+          const Text('Um alerta não pôde ser enviado.'),
+        if (active && _status.deliveryStatus == 'queue_full')
+          const Text('O limite de notificações pendentes foi atingido.'),
         for (final packageName in visibleSources)
           ListTile(
             leading: const Icon(Icons.verified_outlined),

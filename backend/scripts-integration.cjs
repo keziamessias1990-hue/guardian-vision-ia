@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { randomUUID } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const base = process.env.GUARDIAN_TEST_URL;
@@ -61,6 +62,14 @@ async function request(method, endpoint, body, bearer, expected = 201) {
   assert.equal(fromNotification.source, notification.source);
   assert.deepEqual(Object.keys(fromNotification).sort(),
     ['id','childId','category','severity','occurredAt','confirmationState','source','contested'].sort());
+  const second = {...notification, eventId: randomUUID()};
+  const secondAlert = await request('POST','/alerts',second,device);
+  const replay = await request('POST','/alerts',second,device);
+  assert.notEqual(secondAlert.id, fromNotification.id);
+  assert.equal(replay.id, secondAlert.id);
+  assert.deepEqual(Object.keys(replay).sort(), Object.keys(fromNotification).sort());
+  await request('POST','/alerts',{...second, severity:'low'},device,409);
+  await request('POST','/alerts',{...second, eventId:'not-a-uuid'},device,400);
   await request('POST','/alerts',{...notification, packageName:'com.discord'},device,400);
   await request('POST','/alerts',{...notification, source:'demo'},device,400);
   await request('POST','/alerts',{...event,summary:'segredo Discord'},device,400);
@@ -73,12 +82,15 @@ async function request(method, endpoint, body, bearer, expected = 201) {
   assert(listA.some(x=>x.id===alert.id)); assert(!listB.some(x=>x.id===alert.id));
   assert(listA.some(x=>x.id===fromNotification.id));
   assert(!listB.some(x=>x.id===fromNotification.id));
+  assert.equal(listA.filter(x=>x.id===secondAlert.id).length, 1);
+  assert(!listB.some(x=>x.id===secondAlert.id));
   await request('POST',`/alerts/${alert.id}/contest`,{},authB,403);
   const contested=await request('POST',`/alerts/${alert.id}/contest`,{},authA);
   assert(contested.contested);
   await request('POST',`/children/${child.id}/revoke`,{},authA);
   await request('POST','/alerts',event,device,401);
   await request('POST','/alerts',notification,device,401);
+  await request('POST','/alerts',second,device,401);
   await request('GET','/device/protection',undefined,device,401);
   await request('POST','/device/protection/status',{status:'paused',revision:changed.revision},device,401);
   const logout = await request('POST','/auth/logout',{},authB);

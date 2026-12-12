@@ -2,23 +2,45 @@ package com.example.guardian_kids
 
 import android.app.KeyguardManager
 import android.app.Notification
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import androidx.core.app.NotificationCompat
 import io.flutter.FlutterInjector
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.dart.DartExecutor
 import io.flutter.plugin.common.MethodChannel
+import java.security.MessageDigest
+import java.util.UUID
 
 class GuardianNotificationListener : NotificationListenerService() {
     private var engine: FlutterEngine? = null
     private var channel: MethodChannel? = null
     private var ready = false
-    private var busy = false
-    private val sentCandidates = LinkedHashMap<String, Long>()
+    private val handler = Handler(Looper.getMainLooper())
+    private val pending = ArrayDeque<Candidate>()
+    private val completed = LinkedHashSet<String>()
+    private var inFlightId: String? = null
+    private var queueSession: Long? = null
+    private var retryAt = 0L
+    private val drainTask = Runnable { drain() }
+
+    private data class Candidate(
+        val fingerprint: String,
+        val text: String,
+        val time: Long,
+        val expiresAt: Long,
+        val eventId: String = UUID.randomUUID().toString(),
+        var attempts: Int = 0,
+    )
 
     override fun onListenerConnected() {
+        if (engine != null) return
         NotificationProtection.stop(this)
-        if (engine == null) startEngine()
+        NotificationProtection.onStopped = ::clearQueue
+        startEngine()
     }
 
     private fun startEngine() {
@@ -30,15 +52,23 @@ class GuardianNotificationListener : NotificationListenerService() {
                     ready = true
                     NotificationProtection.connected = true
                     result.success(null)
+                    drain()
                 }
                 "session" -> {
                     val id = call.argument<Number>("id")?.toLong()
                     val session = NotificationProtection.current(this)
-                    result.success(if (session != null && session.id == id) {
+                    result.success(if (session != null && session.id == id && !isLocked()) {
                         mapOf("childId" to session.childId, "token" to session.token)
                     } else null)
                 }
-                "policyLink", "applyPolicy", "invalidateLink", "unlinked" -> {
+                "policyStatus" -> {
+                    val status = call.argument<String>("status")
+                    if (status in setOf("synced", "unavailable", "rejected")) {
+                        NotificationProtection.policyStatus = status!!
+                    }
+                    result.success(null)
+                }
+                "policyLink", "applyPolicy", "confirmPolicy", "rejectPolicy", "invalidateLink", "unlinked" -> {
                     try {
                         when (call.method) {
                             "policyLink" -> {
@@ -50,6 +80,17 @@ class GuardianNotificationListener : NotificationListenerService() {
                                 call.argument<String>("deviceToken"),
                                 call.argument<List<String>>("sources").orEmpty().toSet(),
                             ))
+                            "confirmPolicy" -> {
+                                val id = call.argument<Number>("id")?.toLong()
+                                result.success(id != null && NotificationProtection.confirmPolicy(this, id))
+                            }
+                            "rejectPolicy" -> {
+                                val id = call.argument<Number>("id")?.toLong()
+                                if (id != null && NotificationProtection.current(this)?.id == id) {
+                                    NotificationProtection.stop(this, forgetApproval = true)
+                                }
+                                result.success(null)
+                            }
                             "invalidateLink" -> {
                                 call.argument<String>("deviceToken")?.let {
                                     NotificationProtection.invalidateLink(this, it)
@@ -79,37 +120,154 @@ class GuardianNotificationListener : NotificationListenerService() {
         ))
     }
 
+    private fun isLocked() =
+        (getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked
+
     override fun onNotificationPosted(sbn: StatusBarNotification) {
-        if (!ready || busy || !NotificationProtection.selectedSource(sbn.packageName)) return
+        if (!NotificationProtection.selectedSource(sbn.packageName)) return
         val session = NotificationProtection.current(this) ?: return
-        val keyguard = getSystemService(KEYGUARD_SERVICE) as KeyguardManager
-        if (keyguard.isKeyguardLocked) return
+        if (isLocked()) {
+            clearPending()
+            return
+        }
         val notification = sbn.notification
         if (notification.flags and Notification.FLAG_GROUP_SUMMARY != 0 ||
             notification.flags and Notification.FLAG_ONGOING_EVENT != 0 ||
-            notification.category != Notification.CATEGORY_MESSAGE ||
             notification.visibility == Notification.VISIBILITY_SECRET) return
 
-        val key = sbn.key
-        if (sentCandidates[key] == sbn.postTime) return
-        val extras = notification.extras ?: return
-        val content = (extras.getCharSequence(Notification.EXTRA_TEXT)
-            ?: extras.getCharSequence(Notification.EXTRA_BIG_TEXT))
-            ?.take(1000)?.toString()?.trim().orEmpty()
-        if (content.isEmpty()) return
+        if (queueSession != session.id) {
+            clearQueue()
+            queueSession = session.id
+        }
 
-        sentCandidates[key] = sbn.postTime
-        if (sentCandidates.size > 128) sentCandidates.remove(sentCandidates.keys.first())
-        busy = true
-        channel?.invokeMethod(
+        val messages = try {
+            NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)
+                ?.messages.orEmpty()
+        } catch (_: RuntimeException) {
+            emptyList()
+        }
+        val expiresAt = SystemClock.elapsedRealtime() + 35_000
+        if (messages.isNotEmpty()) {
+            for (message in messages.takeLast(25)) {
+                val sender = message.person
+                val time = message.timestamp.takeIf { it > 0 } ?: sbn.postTime
+                if (time < session.startedAt) continue
+                enqueue(
+                    sbn.key, time, sender?.key ?: sender?.uri ?: sender?.name?.toString().orEmpty(),
+                    message.text, expiresAt,
+                )
+            }
+        } else if (notification.category == Notification.CATEGORY_MESSAGE) {
+            val extras = notification.extras ?: return
+            val content = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)
+                ?.takeIf { it.isNotBlank() } ?: extras.getCharSequence(Notification.EXTRA_TEXT)
+            enqueue(sbn.key, sbn.postTime, "", content, expiresAt)
+        }
+        drain()
+    }
+
+    private fun enqueue(key: String, time: Long, sender: String, text: CharSequence?, expiresAt: Long) {
+        val preview = text?.take(1000)?.toString()?.trim().orEmpty()
+        if (preview.isEmpty()) return
+        val identity = "${key.length}:$key:$time:${sender.length}:$sender:$preview"
+        val fingerprint = MessageDigest.getInstance("SHA-256")
+            .digest(identity.toByteArray()).joinToString("") { "%02x".format(it) }
+        val now = SystemClock.elapsedRealtime()
+        pending.removeAll { it.eventId != inFlightId && it.expiresAt <= now }
+        if (fingerprint in completed || pending.any { it.fingerprint == fingerprint }) return
+        if (pending.size >= 32) {
+            NotificationProtection.deliveryStatus = "queue_full"
+            return
+        }
+        pending.addLast(Candidate(fingerprint, preview, time, expiresAt))
+        scheduleDrain(1000)
+    }
+
+    private fun scheduleDrain(delay: Long) {
+        handler.removeCallbacks(drainTask)
+        handler.postDelayed(drainTask, delay)
+    }
+
+    private fun drain() {
+        if (queueSession == null) return
+        val session = NotificationProtection.current(this)
+        if (session == null || session.id != queueSession) {
+            clearQueue()
+            return
+        }
+        if (isLocked()) {
+            clearPending()
+            return
+        }
+        if (inFlightId != null) {
+            scheduleDrain(1000)
+            return
+        }
+        val now = SystemClock.elapsedRealtime()
+        pending.removeAll { it.expiresAt <= now }
+        val candidate = pending.firstOrNull() ?: return
+        val bridge = channel
+        if (!ready || bridge == null || retryAt > now) {
+            scheduleDrain(1000)
+            return
+        }
+        val eventId = candidate.eventId
+        inFlightId = eventId
+        candidate.attempts++
+        scheduleDrain(1000)
+        bridge.invokeMethod(
             "analyze",
-            mapOf("text" to content, "id" to session.id, "time" to sbn.postTime),
+            mapOf(
+                "text" to candidate.text, "id" to session.id,
+                "time" to candidate.time, "eventId" to candidate.eventId,
+            ),
             object : MethodChannel.Result {
-                override fun success(result: Any?) { busy = false }
-                override fun error(code: String, message: String?, details: Any?) { busy = false }
-                override fun notImplemented() { busy = false }
+                override fun success(result: Any?) = finish(eventId, result as? String ?: "failed")
+                override fun error(code: String, message: String?, details: Any?) = finish(eventId, "retry")
+                override fun notImplemented() = finish(eventId, "failed")
             },
         )
+    }
+
+    private fun finish(eventId: String, outcome: String) {
+        if (inFlightId != eventId) return
+        inFlightId = null
+        val candidate = pending.firstOrNull { it.eventId == eventId }
+        if (candidate == null) {
+            drain()
+            return
+        }
+        if (outcome == "retry" && candidate.attempts < 3) {
+            retryAt = SystemClock.elapsedRealtime() + candidate.attempts * 1000L
+            NotificationProtection.deliveryStatus = "retrying"
+        } else {
+            retryAt = 0
+            pending.remove(candidate)
+            NotificationProtection.deliveryStatus = when (outcome) {
+                "delivered" -> "delivered"
+                "ignored" -> "ignored"
+                "cancelled" -> "cancelled"
+                else -> "failed"
+            }
+            if (outcome == "delivered" || outcome == "ignored") {
+                completed.add(candidate.fingerprint)
+                if (completed.size > 256) completed.remove(completed.first())
+            }
+        }
+        drain()
+    }
+
+    private fun clearPending() {
+        handler.removeCallbacks(drainTask)
+        pending.clear()
+        retryAt = 0
+    }
+
+    private fun clearQueue() {
+        clearPending()
+        completed.clear()
+        queueSession = null
+        NotificationProtection.deliveryStatus = "idle"
     }
 
     override fun onListenerDisconnected() {
@@ -129,7 +287,9 @@ class GuardianNotificationListener : NotificationListenerService() {
         channel = null
         engine = null
         ready = false
-        busy = false
-        sentCandidates.clear()
+        inFlightId = null
+        NotificationProtection.onStopped = null
+        NotificationProtection.policyStatus = "idle"
+        clearQueue()
     }
 }

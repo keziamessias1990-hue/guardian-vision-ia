@@ -258,6 +258,25 @@ async function testAndroidFlow(context) {
     }
     evidence.push('Notificação neutra sem alerta. Notificação de risco gerou exatamente um alerta mínimo.');
 
+    say('E2E · Aguardando a renovação da proteção antes do lote agrupado…');
+    await delay(46_000);
+    const profiles = await api(running.url, '/children', { token });
+    const protectionReport = profiles.find(profile => profile.id === child.id)?.protectionReport;
+    if (protectionReport?.status !== 'active' ||
+        !(Date.now() - Date.parse(protectionReport.reportedAt) < 45_000)) {
+      throw new Error('O reporte da proteção não foi renovado.');
+    }
+    ui.shell('am', 'start', '-W', '-n', `${fixturePackage}/.ProbeActivity`, '--ez', 'batch', 'true');
+    await ui.until(async () => (await alerts()).length >= 3, 'dois alertas da notificação agrupada');
+    await delay(3_000);
+    const afterBatch = await alerts();
+    if (afterBatch.length !== 3 ||
+        afterBatch.filter(alert => alert.id !== received.id)
+          .some(alert => alert.source !== 'guardian-kids-notification')) {
+      throw new Error('O lote agrupado deveria acrescentar exatamente dois alertas.');
+    }
+    evidence.push('Duas mensagens agrupadas foram entregues uma vez cada.');
+
     open('guardian_pais');
     await ui.tab('Alertas');
     await ui.until(() => ui.find('Notificação analisada pelo Guardian Kids'), 'alerta do agente na interface do Pais');

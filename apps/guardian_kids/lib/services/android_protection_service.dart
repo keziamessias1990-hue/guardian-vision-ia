@@ -9,6 +9,8 @@ class ProtectionStatus {
     this.indicatorAllowed = false,
     this.linkRevoked = false,
     this.resumePending = false,
+    this.policyStatus,
+    this.deliveryStatus,
   });
 
   factory ProtectionStatus.fromPlatform(Map<String, Object?> data) {
@@ -20,6 +22,8 @@ class ProtectionStatus {
       indicatorAllowed: data['indicatorAllowed'] == true,
       linkRevoked: data['linkRevoked'] == true,
       resumePending: data['resumePending'] == true,
+      policyStatus: data['policyStatus'] as String?,
+      deliveryStatus: data['deliveryStatus'] as String?,
     );
   }
 
@@ -29,6 +33,8 @@ class ProtectionStatus {
   final bool indicatorAllowed;
   final bool linkRevoked;
   final bool resumePending;
+  final String? policyStatus;
+  final String? deliveryStatus;
 }
 
 class AndroidProtectionService {

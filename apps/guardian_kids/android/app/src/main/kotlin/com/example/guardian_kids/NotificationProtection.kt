@@ -18,11 +18,14 @@ internal object NotificationProtection {
     private const val indicatorId = 402
     private val supported = setOf("com.whatsapp", "com.discord", "org.telegram.messenger", "com.roblox.client")
 
-    data class Session(val id: Long, val sources: Set<String>, val childId: String, val token: String)
+    data class Session(val id: Long, val sources: Set<String>, val childId: String, val token: String, val startedAt: Long)
     private var nextId = 0L
     private var session: Session? = null
     private var indicatorRequestedAt = 0L
     private var policyValidUntil = 0L
+    var onStopped: (() -> Unit)? = null
+    var policyStatus = "idle"
+    var deliveryStatus = "idle"
     var connected = false
     var linkRevoked = false
     private var rememberedSources: Set<String>? = null
@@ -59,6 +62,8 @@ internal object NotificationProtection {
         }
         val active = current(context)
         return mapOf(
+            "policyStatus" to policyStatus,
+            "deliveryStatus" to deliveryStatus,
             "linkRevoked" to linkRevoked,
             "access" to access,
             "connected" to connected,
@@ -80,17 +85,22 @@ internal object NotificationProtection {
         return start(context, approved, link["childId"], token, remember = false)
     }
 
-    fun applyPolicy(context: Context, token: String?, authorized: Set<String>): String? {
+    fun applyPolicy(context: Context, token: String?, authorized: Set<String>): Map<String, Any>? {
         val link = DeviceLinkStorage.read(context) ?: return null
         if (token != link["deviceToken"]) return null
         val active = current(context)
         if (rememberedSources != null && rememberedSources != authorized) {
             stop(context, forgetApproval = true)
-            return "paused"
+            return mapOf("status" to "paused")
         }
-        if (active == null) return "paused"
+        if (active != null) return mapOf("status" to "active", "id" to active.id)
+        return if (session == null) mapOf("status" to "paused") else null
+    }
+
+    fun confirmPolicy(context: Context, id: Long): Boolean {
+        if (current(context)?.id != id) return false
         policyValidUntil = SystemClock.elapsedRealtime() + 45_000
-        return "active"
+        return true
     }
 
     fun invalidateLink(context: Context, token: String) {
@@ -155,12 +165,14 @@ internal object NotificationProtection {
             .setContentIntent(open)
             .setOngoing(true)
             .build())
-        session = Session(++nextId, sources, childId, token)
+        onStopped?.invoke()
+        session = Session(++nextId, sources, childId, token, System.currentTimeMillis())
         return true
     }
 
     fun stop(context: Context, forgetApproval: Boolean = false) {
         session = null
+        onStopped?.invoke()
         policyValidUntil = 0
         manager(context).cancel(indicatorId)
         if (forgetApproval) {

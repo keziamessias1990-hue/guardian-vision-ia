@@ -659,7 +659,10 @@ class _HomePageState extends State<HomePage> {
         backgroundColor: Colors.white,
         indicatorColor: const Color(0xFFDCEBFF),
         labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
-        onDestinationSelected: (index) => setState(() => _selectedTab = index),
+        onDestinationSelected: (index) {
+          setState(() => _selectedTab = index);
+          if (index == 2 && ApiService.accessToken != null) _loadDashboard();
+        },
         destinations: List.generate(
           tabs.length,
           (i) => NavigationDestination(
@@ -1271,6 +1274,12 @@ class _HomePageState extends State<HomePage> {
                     ),
                   ],
                 ),
+              ),
+            if (ApiService.accessToken != null)
+              TextButton.icon(
+                onPressed: _loadDashboard,
+                icon: const Icon(Icons.refresh_rounded),
+                label: const Text('Atualizar alertas'),
               ),
             const SizedBox(height: 14),
             for (final alert in _apiAlerts) Padding(
