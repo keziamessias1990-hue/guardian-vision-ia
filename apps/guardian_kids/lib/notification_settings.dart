@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'services/android_protection_service.dart';
 import 'services/guardian_api.dart';
 
 class NotificationSettings extends StatefulWidget {
@@ -13,12 +14,8 @@ class NotificationSettings extends StatefulWidget {
   final ValueChanged<bool?>? onProtectionChanged;
   final VoidCallback? onLinkRevoked;
 
-  static const _channel = MethodChannel('guardian/notification_controls');
-  static bool get _supported =>
-      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
-
   static Future<void> pause() async {
-    if (_supported) await _channel.invokeMethod<void>('stop');
+    await AndroidProtectionService.stop();
   }
 
   @override
@@ -39,7 +36,7 @@ class _NotificationSettingsState extends State<NotificationSettings>
   };
   List<String>? _approvedSources;
   String? _reviewedToken;
-  Map<String, Object?> _status = {};
+  ProtectionStatus _status = const ProtectionStatus();
   Timer? _timer;
   bool _agreed = false;
   bool _busy = false;
@@ -50,7 +47,7 @@ class _NotificationSettingsState extends State<NotificationSettings>
   @override
   void initState() {
     super.initState();
-    if (!NotificationSettings._supported) return;
+    if (!AndroidProtectionService.isSupported) return;
     WidgetsBinding.instance.addObserver(this);
     _watch();
   }
@@ -65,7 +62,7 @@ class _NotificationSettingsState extends State<NotificationSettings>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (!NotificationSettings._supported) return;
+    if (!AndroidProtectionService.isSupported) return;
     if (state == AppLifecycleState.resumed) {
       _watch();
     } else {
@@ -75,25 +72,22 @@ class _NotificationSettingsState extends State<NotificationSettings>
 
   Future<void> _refresh() async {
     try {
-      final status = await NotificationSettings._channel
-          .invokeMapMethod<String, Object?>('status');
+      final status = await AndroidProtectionService.status();
       if (!mounted) return;
       setState(() {
-        _status = status ?? {};
+        _status = status ?? const ProtectionStatus();
         _unavailable = status == null;
       });
-      if (status?['linkRevoked'] == true && GuardianApi.deviceToken != null) {
+      if (status?.linkRevoked == true && GuardianApi.deviceToken != null) {
         GuardianApi.clearLocalLink();
         widget.onLinkRevoked?.call();
       }
       widget.onProtectionChanged?.call(
-        status == null
-            ? null
-            : (status['sources'] as List?)?.isNotEmpty == true,
+        status?.sources.isNotEmpty,
       );
       if (!_busy &&
-          status?['resumePending'] == true &&
-          status?['connected'] == true &&
+          status?.resumePending == true &&
+          status?.connected == true &&
           GuardianApi.deviceToken != null) {
         _resumeApprovedProtection();
       }
@@ -115,19 +109,16 @@ class _NotificationSettingsState extends State<NotificationSettings>
     final now = DateTime.now();
     if (_restoreInFlight ||
         (_restoreAttempt != null &&
-            now.difference(_restoreAttempt!) < const Duration(seconds: 15)))
+            now.difference(_restoreAttempt!) < const Duration(seconds: 15))) {
       return;
+    }
     final token = GuardianApi.deviceToken;
     _restoreInFlight = true;
     _restoreAttempt = now;
     try {
       final sources = await GuardianApi.protectionSources();
       if (!mounted || token == null || token != GuardianApi.deviceToken) return;
-      await NotificationSettings._channel
-          .invokeMethod<bool>('restoreProtection', {
-        'sources': sources,
-        'deviceToken': token,
-      });
+      await AndroidProtectionService.restore(sources, token);
     } catch (_) {
       // Wait for a fresh authorization from the API before resuming.
     } finally {
@@ -151,11 +142,13 @@ class _NotificationSettingsState extends State<NotificationSettings>
         if (!unchanged) _agreed = false;
       });
       if (activate && unchanged && sources.isNotEmpty && _agreed) {
-        await _action('start', {
-          'sources': sources,
-          'childId': GuardianApi.childId,
-          'deviceToken': token,
-        });
+        await _action(
+          () => AndroidProtectionService.start(
+            sources: sources,
+            childId: GuardianApi.childId,
+            token: token,
+          ),
+        );
       }
     } catch (_) {
       if (mounted) {
@@ -204,7 +197,9 @@ class _NotificationSettingsState extends State<NotificationSettings>
     setState(() => _busy = true);
     try {
       await GuardianApi.confirmProtectionControl(submitted);
-      if (mounted && token == GuardianApi.deviceToken) await _action('stop');
+      if (mounted && token == GuardianApi.deviceToken) {
+        await _action(AndroidProtectionService.stop);
+      }
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -218,13 +213,10 @@ class _NotificationSettingsState extends State<NotificationSettings>
     }
   }
 
-  Future<void> _action(String method, [Map<String, Object?>? arguments]) async {
+  Future<void> _action(Future<Object?> Function() action) async {
     setState(() => _busy = true);
     try {
-      final result = await NotificationSettings._channel.invokeMethod<Object?>(
-        method,
-        arguments,
-      );
+      final result = await action();
       if (result == false && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
@@ -253,13 +245,12 @@ class _NotificationSettingsState extends State<NotificationSettings>
 
   @override
   Widget build(BuildContext context) {
-    if (!NotificationSettings._supported) return const SizedBox.shrink();
-    final activeSources =
-        (_status['sources'] as List?)?.cast<String>() ?? const <String>[];
+    if (!AndroidProtectionService.isSupported) return const SizedBox.shrink();
+    final activeSources = _status.sources;
     final active = activeSources.isNotEmpty;
-    final access = _status['access'] == true;
-    final connected = _status['connected'] == true;
-    final indicator = _status['indicatorAllowed'] == true;
+    final access = _status.access;
+    final connected = _status.connected;
+    final indicator = _status.indicatorAllowed;
     final paired = GuardianApi.deviceToken != null;
     final approved =
         _reviewedToken == GuardianApi.deviceToken ? _approvedSources : null;
@@ -321,14 +312,17 @@ class _NotificationSettingsState extends State<NotificationSettings>
             const Text('Aguardando o serviço do Android.'),
           if (!access)
             TextButton(
-              onPressed: !_agreed || _busy ? null : () => _action('access'),
+              onPressed: !_agreed || _busy
+                  ? null
+                  : () => _action(AndroidProtectionService.openAccessSettings),
               child: const Text('Abrir acesso a notificações no Android'),
             ),
           if (!indicator)
             TextButton(
               onPressed: !_agreed || _busy
                   ? null
-                  : () => _action('indicatorPermission'),
+                  : () => _action(
+                      AndroidProtectionService.requestIndicatorPermission),
               child: const Text('Permitir aviso de proteção ativa'),
             ),
           FilledButton(

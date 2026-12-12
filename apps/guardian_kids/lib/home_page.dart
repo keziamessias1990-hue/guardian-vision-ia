@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import 'services/guardian_api.dart';
 import 'notification_settings.dart';
+import 'ui/usage/screen_time_demo_page.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
@@ -12,7 +13,6 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
-  String _situacaoAtual = 'Tudo bem por enquanto';
   bool _pareando = false;
   bool _showProtection = false;
   bool? _protectionActive;
@@ -122,42 +122,17 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  void _acaoMedo() {
-    setState(() {
-      _situacaoAtual = 'Estou com medo';
-    });
-
-    _mostrarDialogoAjuda(
-      'Estou com medo',
-      'Se alguém está ameaçando você, procure '
-          'imediatamente um adulto de confiança. '
-          'Você merece proteção e acolhimento.',
+  void _showScreenTime() {
+    Navigator.of(context).push<void>(
+      MaterialPageRoute(builder: (_) => const ScreenTimeDemoPage()),
     );
   }
 
-  void _acaoPai() {
-    setState(() {
-      _situacaoAtual = 'Vou falar com meu responsável';
-    });
-
+  void _showHelp() {
     _mostrarDialogoAjuda(
-      'Meu responsável',
-      'Este botão oferece uma orientação, mas '
-          'não envia uma mensagem automaticamente. '
-          'Procure seu responsável ou outro adulto '
-          'de confiança para conversar.',
-    );
-  }
-
-  void _acaoAjudaGeral() {
-    setState(() {
-      _situacaoAtual = 'Preciso de ajuda';
-    });
-
-    _mostrarDialogoAjuda(
-      'Preciso de ajuda',
-      'Você pode pedir ajuda sempre que precisar. '
-          'Sua segurança e seu bem-estar são importantes.',
+      'Como pedir ajuda',
+      'Se uma mensagem te deixou com medo ou desconforto, procure seu '
+          'responsável ou outro adulto de confiança para conversar.',
     );
   }
 
@@ -199,6 +174,14 @@ class _HomePageState extends State<HomePage> {
                   onTap: () {
                     Navigator.pop(drawerContext);
                     setState(() => _showProtection = true);
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.timelapse),
+                  title: const Text('Meu tempo de tela'),
+                  onTap: () {
+                    Navigator.pop(drawerContext);
+                    _showScreenTime();
                   },
                 ),
                 ListTile(
@@ -291,71 +274,22 @@ class _HomePageState extends State<HomePage> {
                     ),
                   ),
                   const SizedBox(height: 22),
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(18),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFFFF7C2),
-                      borderRadius: BorderRadius.circular(24),
-                    ),
-                    child: Row(
-                      children: [
-                        const Icon(
-                          Icons.mood_rounded,
-                          color: Color(0xFFFFB703),
-                          size: 32,
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const Text(
-                                'Como você está agora?',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.w700,
-                                  color: navy,
-                                ),
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                _situacaoAtual,
-                                style: const TextStyle(
-                                  color: navy,
-                                  fontSize: 16,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 20),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: _ActionCard(
-                          title: '😟 Estou com medo',
-                          color: const Color(0xFFB8E0FF),
-                          onTap: _acaoMedo,
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: _ActionCard(
-                          title: '👨‍👩‍👧 Meu pai',
-                          color: const Color(0xFFFFE29A),
-                          onTap: _acaoPai,
-                        ),
-                      ),
-                    ],
+                  _ActionCard(
+                    title: 'Meu tempo de tela',
+                    color: const Color(0xFFB8E0FF),
+                    onTap: _showScreenTime,
                   ),
                   const SizedBox(height: 12),
                   _ActionCard(
-                    title: '💛 Preciso de ajuda',
+                    title: 'Ver proteção',
+                    color: const Color(0xFFFFE29A),
+                    onTap: () => setState(() => _showProtection = true),
+                  ),
+                  const SizedBox(height: 12),
+                  _ActionCard(
+                    title: 'Como pedir ajuda',
                     color: const Color(0xFFB9F0D1),
-                    onTap: _acaoAjudaGeral,
+                    onTap: _showHelp,
                   ),
                   const SizedBox(height: 22),
                   const Text(

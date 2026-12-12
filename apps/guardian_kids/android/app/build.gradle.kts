@@ -33,7 +33,7 @@ android {
 
     buildTypes {
         getByName("debug") {
-            if (guardianTestSuffix == "teste" || guardianTestSuffix == "e2e") {
+            if (guardianTestSuffix in setOf("teste", "e2e", "maestro")) {
                 applicationIdSuffix = ".$guardianTestSuffix"
             }
         }
