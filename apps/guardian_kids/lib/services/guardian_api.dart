@@ -129,6 +129,50 @@ class GuardianApi {
     }
   }
 
+  static Future<void> shareScreenTime() async {
+    final token = deviceToken;
+    if (token == null) throw StateError('Dispositivo não pareado');
+    final uri = Uri.parse('$baseUrl/device/screen-time');
+    if (uri.scheme != 'https' &&
+        !(kDebugMode && uri.scheme == 'http' && uri.host == '10.0.2.2')) {
+      throw StateError('Use HTTPS para compartilhar o tempo de tela');
+    }
+    final policy = await protectionPolicy(token);
+    final snapshot =
+        await _controls.invokeMapMethod<String, Object?>('screenTime', {
+      'sources': policy.sources,
+      'deviceToken': token,
+    });
+    if (snapshot == null || deviceToken != token) {
+      throw StateError('Tempo de tela indisponível para este vínculo');
+    }
+    final start = DateTime.fromMillisecondsSinceEpoch(
+      snapshot['periodStartMs'] as int,
+      isUtc: true,
+    );
+    final client = http.Client();
+    try {
+      final request = http.Request('POST', uri)
+        ..followRedirects = false
+        ..headers.addAll({
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer $token',
+        })
+        ..body = jsonEncode({
+          'periodStart': start.toIso8601String(),
+          'revision': policy.revision,
+          'apps': snapshot['apps'],
+        });
+      final response = await client.send(request).timeout(const Duration(seconds: 10));
+      await response.stream.drain<void>().timeout(const Duration(seconds: 10));
+      if (response.statusCode != 201) {
+        throw GuardianAlertException(response.statusCode);
+      }
+    } finally {
+      client.close();
+    }
+  }
+
   static Future<void> notificationAlert({
     required String childId,
     required String deviceToken,

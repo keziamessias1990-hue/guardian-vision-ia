@@ -24,6 +24,12 @@ export class GuardianController {
   @Get('device/protection') deviceProtection(@Headers('authorization') auth?: string) {
     return this.store.deviceProtection(auth);
   }
+  @Get('children/:id/screen-time') screenTime(@Headers('authorization') auth: string, @Param('id') id: string) {
+    return this.store.screenTime(this.store.parent(auth), id);
+  }
+  @Post('device/screen-time') reportScreenTime(@Headers('authorization') auth: string, @Body() body: unknown) {
+    return this.store.reportScreenTime(auth, body);
+  }
   @Post('children/:id/pairings') pair(@Headers('authorization') auth: string, @Param('id') id: string) { return this.store.createPair(this.store.parent(auth), id); }
   @Post('children/:id/revoke') revoke(@Headers('authorization') auth: string, @Param('id') id: string) { return this.store.revoke(this.store.parent(auth), id); }
   @Post('pairings/confirm') confirm(@Body() b: any) { return this.store.confirmPair(b); }

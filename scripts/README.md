@@ -43,6 +43,22 @@ Se estiver na raiz do projeto, use `node scripts/testar-guardian.cjs` com as mes
 
 No Terminal, pressione `1` para abrir o Pais, `2` para abrir o Kids e `q` para encerrar a API. A tela também mostra a conta fictícia inicial. Mantenha o Terminal aberto enquanto explora. Os dados dessa sessão ficam em `backend/data/execucoes-android/familia.json` e podem ser reutilizados na próxima execução.
 
-O modo E2E usa uma base nova e instalações Android exclusivas com final `.e2e`. Ele limpa apenas os dados dessas instalações ao começar e concede o acesso necessário para o teste no emulador. O emissor fictício está separado dos dois apps e usa a mesma via de notificações do Android. Ao concluir ou falhar depois da concessão, o roteiro retira a permissão de leitura da instalação E2E. As capturas e o resultado ficam na pasta indicada no Terminal, dentro de `backend/data/execucoes-android/`.
+Para explorar com uma base existente, defina `GUARDIAN_DATA_FILE` com o caminho do arquivo e entre com a conta em que os perfis foram cadastrados. Execute na raiz do projeto e ajuste o caminho para a base da sua máquina.
+
+```bash
+GUARDIAN_DATA_FILE=backend/data/notificacoes-teste.json node scripts/testar-guardian.cjs
+```
+
+```powershell
+$env:GUARDIAN_DATA_FILE = "backend/data/notificacoes-teste.json"
+node scripts/testar-guardian.cjs
+Remove-Item Env:GUARDIAN_DATA_FILE
+```
+
+O modo E2E usa uma base nova e instalações Android exclusivas com final `.e2e`. Ele limpa apenas os dados dessas instalações ao começar e concede o acesso necessário para o teste no emulador. O emissor fictício está separado dos dois apps e usa a mesma via de notificações do Android. Ao concluir ou falhar depois da concessão, o roteiro retira a permissão de leitura da instalação E2E. Cada E2E cadastra um novo perfil fictício identificado pela execução. A base isolada, as capturas e o relatório com o perfil e o alerta ficam juntos na pasta indicada no Terminal, dentro de `backend/data/execucoes-android/`. Os testes automatizados ignoram `GUARDIAN_DATA_FILE` e usam suas próprias bases.
 
 O teste usa mensagens fictícias. Ele verifica o caminho Android → Kids → API → Pais. A disponibilidade de prévias em aplicativos reais depende de cada origem e de como ela publica a notificação.
+
+## Testes opcionais em Gherkin e no emulador
+
+Veja o [guia de Behave e Maestro](../docs/testes/pilotos/README.md) para instalar e rodar essas ferramentas quando precisar. Os comandos da suíte principal continuam disponíveis.

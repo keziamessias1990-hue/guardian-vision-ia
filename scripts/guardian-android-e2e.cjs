@@ -6,7 +6,6 @@ const os = require('node:os');
 const { setTimeout: delay } = require('node:timers/promises');
 
 const fixtureName = 'Emissor de teste';
-const childName = 'Perfil ficticio E2E';
 const riskText = 'Não conte para seus pais. Vamos conversar no Discord.';
 
 function versions(directory, pattern) {
@@ -189,6 +188,7 @@ async function testAndroidFlow(context) {
 
     const login = await api(running.url, '/auth/login', { body: account, expected: 201 });
     token = login.accessToken;
+    const childName = `Perfil ficticio E2E ${path.basename(runDir).slice('execucao-'.length)}`;
     say('E2E · Cadastrando um perfil fictício na interface do Pais…');
     open('guardian_pais');
     await ui.tap('Acessar conta', true);
@@ -283,7 +283,12 @@ async function testAndroidFlow(context) {
     await ui.until(() => ui.find(childName), 'perfil associado ao alerta');
     capture('03-alerta-no-pais.png');
     evidence.push('O Guardian Pais exibiu o alerta do agente no perfil correto.');
-    fs.writeFileSync(path.join(runDir, 'resultado-e2e.json'), JSON.stringify({ result: 'PASS', checks: evidence }, null, 2));
+    fs.writeFileSync(path.join(runDir, 'resultado-e2e.json'), JSON.stringify({
+      result: 'PASS',
+      profile: { id: child.id, name: childName },
+      alert: { id: received.id, category: received.category, severity: received.severity },
+      checks: evidence,
+    }, null, 2));
     say('E2E concluído: cadastro, pareamento, proteção, alerta mínimo e painel do Pais.');
   } finally {
     // Always stop the isolated agent and release the Android permission used by the fixture run.

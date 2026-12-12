@@ -5,12 +5,13 @@ import { dirname, resolve } from 'path';
 
 type Parent = { id: string; email: string; passwordHash: string; salt: string };
 type ProtectionReport = { status: 'active' | 'paused'; reportedAt: string; revision: number };
+type ScreenTimeReport = { childId: string; periodStart: string; reportedAt: string; apps: { source: string; seconds: number }[] };
 type Child = { protectionSources?: string[]; protectionRevision?: number; protectionReport?: ProtectionReport; id: string; parentId: string; name: string; ageGroup: string; status: 'pending' | 'linked'; createdAt: string };
 type Pair = { childId: string; parentId: string; hash: string; expiresAt: number; used: boolean };
 type Session = { parentId: string; hash: string; expiresAt: number };
 type Device = { childId: string; hash: string; createdAt: string; revoked: boolean };
 type Alert = { id: string; deliveryKey?: string; childId: string; category: string; severity: string; occurredAt: string; confirmationState: string; source: string; contested: boolean };
-type State = { parents: Parent[]; children: Child[]; pairings: Pair[]; sessions: Session[]; devices: Device[]; alerts: Alert[] };
+type State = { parents: Parent[]; children: Child[]; pairings: Pair[]; sessions: Session[]; devices: Device[]; alerts: Alert[]; screenTime?: ScreenTimeReport[] };
 const empty = (): State => ({ parents: [], children: [], pairings: [], sessions: [], devices: [], alerts: [] });
 const allowed = (value: unknown, keys: string[]) => {
   if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(k => !keys.includes(k))) throw new BadRequestException('Campos inválidos ou não permitidos');
@@ -121,6 +122,7 @@ export class GuardianStore {
     const previous = [...(child.protectionSources ?? [])].sort();
     if (JSON.stringify(previous) !== JSON.stringify(nextSources)) {
       child.protectionRevision = (child.protectionRevision ?? 0) + 1;
+      this.clearScreenTime(child.id);
     }
     child.protectionSources = nextSources;
     this.save();
@@ -136,6 +138,52 @@ export class GuardianStore {
   deviceProtection(authorization?: string) {
     const child = this.linkedDeviceChild(authorization);
     return { sources: child.protectionSources ?? [], revision: child.protectionRevision ?? 0 };
+  }
+  screenTime(parentId: string, childId: string) {
+    const child = this.owned(parentId, childId);
+    const report = this.state.screenTime?.find(item => item.childId === child.id);
+    return { report: report ?? null };
+  }
+  private clearScreenTime(childId: string) {
+    if (this.state.screenTime) {
+      this.state.screenTime = this.state.screenTime.filter(item => item.childId !== childId);
+    }
+  }
+  reportScreenTime(authorization: string | undefined, body: unknown) {
+    const child = this.linkedDeviceChild(authorization);
+    allowed(body, ['periodStart', 'revision', 'apps']);
+    const report = body as { periodStart?: unknown; revision?: unknown; apps?: unknown };
+    const now = Date.now();
+    if (report.revision !== (child.protectionRevision ?? 0) ||
+        child.protectionReport?.revision !== report.revision ||
+        child.protectionReport?.status !== 'active' ||
+        now - Date.parse(child.protectionReport.reportedAt) >= 45_000) {
+      throw new HttpException('Ative a proteção com as autorizações atuais', 409);
+    }
+    const periodStart = Date.parse(requireText(report.periodStart, 40));
+    const sources = child.protectionSources ?? [];
+    if (!Number.isFinite(periodStart) || periodStart > now || now - periodStart > 26 * 3_600_000 ||
+        !Array.isArray(report.apps) || report.apps.length > sources.length) {
+      throw new BadRequestException('Relatório de tempo de tela inválido');
+    }
+    const seen = new Set<string>();
+    const apps = report.apps.map((entry: unknown) => {
+      allowed(entry, ['source', 'seconds']);
+      const { source, seconds } = entry as { source: unknown; seconds: unknown };
+      if (typeof source !== 'string' || !sources.includes(source) || seen.has(source) ||
+          typeof seconds !== 'number' || !Number.isSafeInteger(seconds) ||
+          seconds < 0 || seconds > Math.ceil((now - periodStart) / 1000)) {
+        throw new BadRequestException('Uso por aplicativo inválido');
+      }
+      seen.add(source);
+      return { source, seconds };
+    });
+    this.clearScreenTime(child.id);
+    const reports = this.state.screenTime ??= [];
+    const reportedAt = new Date(now).toISOString();
+    reports.push({ childId: child.id, periodStart: new Date(periodStart).toISOString(), reportedAt, apps });
+    this.save();
+    return { reportedAt };
   }
   reportProtection(authorization: string | undefined, body: unknown) {
     const child = this.linkedDeviceChild(authorization);
@@ -202,6 +250,7 @@ export class GuardianStore {
     const child = this.owned(parentId, childId);
     for (const d of this.state.devices) if (d.childId === childId) d.revoked = true;
     this.state.pairings = this.state.pairings.filter(p => p.childId !== childId);
+    this.clearScreenTime(childId);
     child.status = 'pending'; delete child.protectionReport; this.save(); return { revoked: true };
   }
   createAlert(authorization: string | undefined, body: any) {

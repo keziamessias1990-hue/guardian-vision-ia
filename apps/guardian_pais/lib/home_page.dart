@@ -1,9 +1,12 @@
-import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'services/api_service.dart';
+import 'ui/auth/parent_access_dialog.dart';
+import 'ui/dashboard/dashboard_view_model.dart';
+import 'ui/usage/screen_time_demo_page.dart';
+import 'ui/usage/screen_time_tab.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
@@ -20,11 +23,12 @@ class _HomePageState extends State<HomePage> {
   static const Color green = Color(0xFF179B74);
 
   final TextEditingController _controller = TextEditingController();
-  final List<ApiChild> _apiChildren = <ApiChild>[];
-  final List<ApiAlert> _apiAlerts = <ApiAlert>[];
-  bool _loadingDashboard = true;
-  String _connection = 'Não autenticado';
-  Timer? _refreshTimer;
+  final _dashboard = DashboardViewModel();
+
+  List<ApiChild> get _apiChildren => _dashboard.snapshot.children;
+  List<ApiAlert> get _apiAlerts => _dashboard.snapshot.alerts;
+  DashboardConnection get _connection => _dashboard.connection;
+
   int _selectedTab = 0;
   bool _showDemoAlert = false;
   String _result = 'Nenhuma mensagem fictícia analisada nesta sessão.';
@@ -34,156 +38,10 @@ class _HomePageState extends State<HomePage> {
   bool _migration = false;
   bool _contested = false;
 
-  Future<void> _loadDashboard() async {
-    final token = ApiService.accessToken;
-    if (token == null) {
-      if (mounted) setState(() {
-        _connection = 'Não autenticado';
-        _loadingDashboard = false;
-        _apiChildren.clear();
-        _apiAlerts.clear();
-      });
-      return;
-    }
-    try {
-      final snapshot = await ApiService.fetchDashboard();
-      if (!mounted || ApiService.accessToken != token) return;
-      setState(() {
-        _apiChildren..clear()..addAll(snapshot.children);
-        _apiAlerts..clear()..addAll(snapshot.alerts);
-        _loadingDashboard = false;
-        _connection = 'API conectada';
-      });
-    } catch (failure) {
-      if (!mounted || ApiService.accessToken != token) return;
-      final expired = failure is ApiRequestException && failure.status == 401;
-      if (expired) {
-        try { await ApiService.clearSession(); } catch (_) {}
-        if (!mounted || ApiService.accessToken != null) return;
-      }
-      setState(() {
-        if (expired) {
-          _apiChildren.clear();
-          _apiAlerts.clear();
-        }
-        _loadingDashboard = false;
-        _connection = expired ? 'Sessão expirada. Entre novamente.' : 'API indisponível';
-      });
-    }
-  }
+  Future<void> _loadDashboard() => _dashboard.refresh();
 
   Future<void> _loginDialog() async {
-    final formKey = GlobalKey<FormState>();
-    final emailPattern = RegExp(r'^\S+@\S+\.\S+$');
-    var email = '';
-    var password = '';
-    var submitting = false;
-    String? error;
-    final signedIn = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (context) => StatefulBuilder(
-        builder: (dialogContext, setDialogState) {
-          Future<void> submit({required bool register}) async {
-            if (submitting || !formKey.currentState!.validate()) return;
-            setDialogState(() {
-              submitting = true;
-              error = null;
-            });
-            final submittedEmail = email.trim();
-            final submittedPassword = password.trim();
-            try {
-              if (register) {
-                await ApiService.register(submittedEmail, submittedPassword);
-              }
-              await ApiService.login(submittedEmail, submittedPassword);
-              if (dialogContext.mounted) Navigator.of(dialogContext).pop(true);
-            } catch (failure) {
-              if (!dialogContext.mounted) return;
-              setDialogState(() {
-                submitting = false;
-                error = switch (failure) {
-                  ApiRequestException(status: 401) =>
-                    'Confira o e-mail e a senha e tente entrar novamente.',
-                  ApiRequestException(message: 'Conta já cadastrada') =>
-                    'Este e-mail já está cadastrado. Toque em Entrar.',
-                  ApiRequestException(status: 400) =>
-                    'Confira o formato do e-mail e o tamanho da senha.',
-                  _ => 'Não foi possível acessar a API. Tente novamente.',
-                };
-              });
-            }
-          }
-
-          return PopScope(
-            canPop: !submitting,
-            child: AlertDialog(
-              title: const Text('Acesso do responsável'),
-              scrollable: true,
-              content: Form(
-                key: formKey,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    TextFormField(
-                      enabled: !submitting,
-                      keyboardType: TextInputType.emailAddress,
-                      textInputAction: TextInputAction.next,
-                      decoration: const InputDecoration(labelText: 'E-mail'),
-                      onChanged: (value) => email = value,
-                      validator: (value) {
-                        final address = value?.trim() ?? '';
-                        if (address.length > 120 || !emailPattern.hasMatch(address)) {
-                          return 'Informe um e-mail válido.';
-                        }
-                        return null;
-                      },
-                    ),
-                    TextFormField(
-                      enabled: !submitting,
-                      obscureText: true,
-                      decoration: const InputDecoration(
-                        labelText: 'Senha (mínimo 12 caracteres)',
-                      ),
-                      onChanged: (value) => password = value,
-                      validator: (value) {
-                        final size = (value ?? '').trim().length;
-                        if (size < 12 || size > 256) {
-                          return 'Use de 12 a 256 caracteres.';
-                        }
-                        return null;
-                      },
-                    ),
-                    if (error != null)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 12),
-                        child: Text(
-                          error!,
-                          style: TextStyle(color: Theme.of(dialogContext).colorScheme.error),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: submitting ? null : () => Navigator.of(dialogContext).pop(),
-                  child: const Text('Cancelar'),
-                ),
-                TextButton(
-                  onPressed: submitting ? null : () => submit(register: true),
-                  child: const Text('Cadastrar'),
-                ),
-                FilledButton(
-                  onPressed: submitting ? null : () => submit(register: false),
-                  child: Text(submitting ? 'Aguarde…' : 'Entrar'),
-                ),
-              ],
-            ),
-          );
-        },
-      ),
-    );
+    final signedIn = await showParentAccessDialog(context);
     if (signedIn == true && mounted) await _loadDashboard();
   }
 
@@ -525,26 +383,31 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
-    _loadDashboard();
-    _refreshTimer = Timer.periodic(const Duration(seconds: 15), (_) => _loadDashboard());
+    _dashboard.addListener(_updateDashboard);
+    _dashboard.start();
+  }
+
+  void _updateDashboard() {
+    setState(() {});
   }
 
   @override
   void dispose() {
-    _refreshTimer?.cancel();
+    _dashboard.dispose();
     _controller.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    const tabs = ['Início', 'Filhos', 'Alertas', 'Planos', 'Configurações'];
+    const tabs = ['Início', 'Filhos', 'Alertas', 'Planos', 'Configurações', 'Tempo'];
     const icons = [
       Icons.home_rounded,
       Icons.people_alt_rounded,
       Icons.notifications_rounded,
       Icons.workspace_premium_rounded,
       Icons.settings_rounded,
+      Icons.timelapse,
     ];
 
     return Scaffold(
@@ -605,6 +468,16 @@ class _HomePageState extends State<HomePage> {
               },
             ),
             ListTile(
+              leading: const Icon(Icons.timelapse, color: navy),
+              title: const Text('Tempo de tela'),
+              onTap: () {
+                Navigator.pop(context);
+                Navigator.of(context).push<void>(
+                  MaterialPageRoute(builder: (_) => const ScreenTimeDemoPage()),
+                );
+              },
+            ),
+            ListTile(
               leading: const Icon(Icons.privacy_tip_outlined, color: Color(0xFF12356B)),
               title: const Text('Privacidade'),
               onTap: () {
@@ -650,6 +523,14 @@ class _HomePageState extends State<HomePage> {
             _alertsPage(),
             _plansPage(),
             _settingsPage(),
+            if (_selectedTab == 5)
+              ScreenTimeTab(
+                signedIn: ApiService.accessToken != null,
+                children: _apiChildren,
+                onSignIn: _loginDialog,
+              )
+            else
+              const SizedBox.shrink(),
           ],
         ),
       ),
@@ -680,7 +561,7 @@ class _HomePageState extends State<HomePage> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             _header(),
-            ListTile(title: Text(_connection), subtitle: const Text('Nenhum dado demonstrativo substitui respostas da API'),
+            ListTile(title: Text(_connection.label), subtitle: const Text('Nenhum dado demonstrativo substitui respostas da API'),
               trailing: IconButton(icon: const Icon(Icons.login), tooltip: 'Acessar conta', onPressed: _loginDialog)),
             const SizedBox(height: 20),
             _onboardingCard(),
@@ -809,7 +690,7 @@ class _HomePageState extends State<HomePage> {
             Container(
               padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
-                color: Colors.white.withOpacity(0.18),
+                color: Colors.white.withValues(alpha: 0.18),
                 borderRadius: BorderRadius.circular(14),
               ),
               child: const Icon(Icons.verified_user_rounded, size: 34, color: Colors.white),
@@ -1083,8 +964,8 @@ class _HomePageState extends State<HomePage> {
     }
     await _loadDashboard();
     if (!mounted) return;
-    if (_connection != 'API conectada' || _apiChildren.isEmpty) {
-      await _showInfo('Autorizações', _connection == 'API conectada'
+    if (_connection != DashboardConnection.connected || _apiChildren.isEmpty) {
+      await _showInfo('Autorizações', _connection == DashboardConnection.connected
           ? 'Cadastre um perfil infantil para escolher os aplicativos autorizados.'
           : 'Conecte-se à API para consultar as autorizações.');
       return;
@@ -1169,8 +1050,8 @@ class _HomePageState extends State<HomePage> {
   List<Widget> _childCards({bool editable = false}) {
     if (_apiChildren.isEmpty) {
       final message = switch (_connection) {
-        'API conectada' => 'Nenhuma criança cadastrada',
-        'API indisponível' => 'Não foi possível consultar os perfis.',
+        DashboardConnection.connected => 'Nenhuma criança cadastrada',
+        DashboardConnection.unavailable => 'Não foi possível consultar os perfis.',
         _ => 'Entre para ver os perfis da família.',
       };
       return [_surface(child: Text(message))];
@@ -1221,7 +1102,7 @@ class _HomePageState extends State<HomePage> {
               'Perfis infantis',
               style: TextStyle(fontSize: 26, fontWeight: FontWeight.w800, color: navy),
             ),
-            if (_connection == 'API conectada')
+            if (_connection == DashboardConnection.connected)
               Text('${_apiChildren.length} cadastrados · ${_apiChildren.where((child) => child.status == 'linked').length} vinculados'),
             const SizedBox(height: 12),
             FilledButton.icon(
@@ -1251,7 +1132,7 @@ class _HomePageState extends State<HomePage> {
             ),
             const SizedBox(height: 6),
             Text(
-              'Alertas da família autenticada • $_connection',
+              'Alertas da família autenticada • ${_connection.label}',
               style: const TextStyle(color: muted),
           ),
             const SizedBox(height: 18),

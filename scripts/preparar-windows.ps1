@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('explorar', 'e2e', 'somente-testes')]
+    [ValidateSet('explorar', 'e2e', 'somente-testes', 'behave', 'maestro')]
     [string]$Modo = 'explorar',
     [switch]$SoPreparar,
     [switch]$Ajuda
@@ -10,7 +10,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 if ($Ajuda) {
-    Write-Host 'preparar-windows.cmd [-Modo explorar|e2e|somente-testes] [-SoPreparar]'
+    Write-Host 'preparar-windows.cmd [-Modo explorar|e2e|somente-testes|behave|maestro] [-SoPreparar]'
     exit 0
 }
 if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
@@ -149,6 +149,12 @@ try {
     }
     if (-not (Test-NodeVersion $node)) {
         throw 'Use Node.js 22.22.3+ na linha 22, ou 24.15.0+ na linha 24. Confira node --version em um novo PowerShell.'
+    }
+
+    if ($Modo -eq 'behave' -and -not $SoPreparar) {
+        $env:Path = "$(Split-Path -Parent $node);$env:Path"
+        Invoke-Tool $node @($runner, '--behave')
+        exit 0
     }
 
     if (-not (Test-Path -LiteralPath $studio -PathType Leaf)) {

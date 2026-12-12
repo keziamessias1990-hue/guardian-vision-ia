@@ -187,7 +187,7 @@ async function seedAccount(url) {
   await api(url, '/auth/logout', { body: {}, token: session.accessToken, expected: 201 });
 }
 
-async function testSuites(npm, flutter) {
+function prepareBackend(npm) {
   const hash = require('node:crypto').createHash('sha256').update(fs.readFileSync(path.join(backend, 'package-lock.json'))).digest('hex');
   const cache = path.join(backend, 'node_modules', '.guardian-run-lock');
   const key = `${process.version}:${hash}`;
@@ -196,6 +196,10 @@ async function testSuites(npm, flutter) {
     fs.writeFileSync(cache, key);
   }
   run(npm, ['run', 'build'], { cwd: backend });
+}
+
+async function testSuites(npm, flutter) {
+  prepareBackend(npm);
   run(npm, ['test'], { cwd: backend });
   const integration = await startApi('integracao', path.join(runDir, 'integracao.json'));
   try {
@@ -207,10 +211,35 @@ async function testSuites(npm, flutter) {
   }
   for (const app of ['guardian_pais', 'guardian_kids']) {
     const cwd = path.join(root, 'apps', app);
-    const cached = run(flutter, ['pub', 'get', '--offline'], { cwd, allowFailure: true });
-    if (cached.status !== 0) run(flutter, ['pub', 'get'], { cwd });
+    prepareFlutterApp(flutter, cwd);
     run(flutter, ['test', '--no-pub'], { cwd });
   }
+}
+
+function prepareFlutterApp(flutter, cwd) {
+  const cached = run(flutter, ['pub', 'get', '--offline'], { cwd, allowFailure: true });
+  if (cached.status !== 0) run(flutter, ['pub', 'get'], { cwd });
+}
+
+function behavePython() {
+  const envPath = path.join(backend, 'data', 'behave-venv',
+    ...(windows ? ['Scripts', 'python.exe'] : ['bin', 'python']));
+  const python = locate(process.env.GUARDIAN_BEHAVE_PYTHON) ||
+    locate(envPath) || locate(windows ? 'python.exe' : 'python3');
+  if (!python || run(python, ['-m', 'behave', '--version'], { capture: true, allowFailure: true }).status !== 0) {
+    throw new Error('Instale o Behave conforme docs/testes/pilotos/README.md ou indique GUARDIAN_BEHAVE_PYTHON.');
+  }
+  return python;
+}
+
+async function runBehave(npm) {
+  const python = behavePython();
+  prepareBackend(npm);
+  const fixture = await startApi('behave', path.join(runDir, 'behave.json'));
+  run(python, ['-B', '-m', 'behave', 'docs/testes/gherkin', '--tags', '@behave',
+    '--junit', '--junit-directory', path.join(runDir, 'behave-relatorio')], {
+    env: { ...process.env, GUARDIAN_TEST_URL: fixture.url },
+  });
 }
 
 function stop() {
@@ -226,17 +255,23 @@ function stop() {
 async function main() {
   const [option, extra] = process.argv.slice(2);
   if (option === '--help' || option === '-h') {
-    say('node scripts/testar-guardian.cjs [--e2e | --somente-testes]');
+    say('node scripts/testar-guardian.cjs [--e2e | --somente-testes | --behave | --maestro]');
     return;
   }
-  if (extra || (option && !['--e2e', '--somente-testes'].includes(option))) {
-    throw new Error('Use sem opções, --e2e ou --somente-testes.');
+  if (extra || (option && !['--e2e', '--somente-testes', '--behave', '--maestro'].includes(option))) {
+    throw new Error('Use sem opções, --e2e, --somente-testes, --behave ou --maestro.');
   }
   if (Number(process.versions.node.split('.')[0]) < 20) throw new Error('Instale Node.js 22 ou posterior.');
   const npm = locate(windows ? 'npm.cmd' : 'npm');
   const flutter = locate(process.env.FLUTTER_BIN) || locate(windows ? 'flutter.bat' : 'flutter') ||
     locate(path.join(os.homedir(), 'flutter', 'bin', windows ? 'flutter.bat' : 'flutter'));
-  if (!npm || !flutter) throw new Error('Instale Node.js com npm e Flutter e abra um novo Terminal.');
+  if (!npm) throw new Error('Instale Node.js com npm e abra um novo Terminal.');
+  if (option !== '--behave' && !flutter) throw new Error('Instale o Flutter e abra um novo Terminal.');
+  const maestro = option === '--maestro'
+    ? locate(process.env.GUARDIAN_MAESTRO_BIN) || locate('maestro') : undefined;
+  if (option === '--maestro' && !maestro) {
+    throw new Error('Instale o Maestro CLI ou informe seu caminho em GUARDIAN_MAESTRO_BIN. Veja docs/testes/pilotos/README.md.');
+  }
   fs.mkdirSync(dataRoot, { recursive: true });
   const lockPath = path.join(dataRoot, '.em-uso');
   try { fs.mkdirSync(lockPath); } catch (_) { throw new Error('Já há uma execução nesta pasta. Encerre a anterior.'); }
@@ -248,25 +283,51 @@ async function main() {
   const commit = git && run(git, ['rev-parse', '--short', 'HEAD'], { capture: true, allowFailure: true }).stdout;
   if (commit?.trim()) say(`Versão local em teste: ${commit.trim()}`);
 
-  say('Rodando testes do backend e dos dois apps…');
-  await testSuites(npm, flutter);
+  if (option === '--behave') {
+    await runBehave(npm);
+    return;
+  }
+  if (maestro) {
+    prepareBackend(npm);
+  } else {
+    say('Rodando testes do backend e dos dois apps…');
+    await testSuites(npm, flutter);
+  }
   if (option === '--somente-testes') return;
   const { sdk, adb } = sdkTools();
   const device = adbTools(adb);
   const { serial, target } = await device.boot(sdk);
   const send = (args, options) => device.call(['-s', serial, ...args], options);
   const e2e = option === '--e2e';
-  const suffix = e2e ? 'e2e' : 'teste';
-  const running = await startApi('api', e2e ? path.join(runDir, 'familia.json') : path.join(dataRoot, 'familia.json'), e2e);
-  await seedAccount(running.url);
+  const suffix = e2e ? 'e2e' : maestro ? 'maestro' : 'teste';
+  const isolated = e2e || Boolean(maestro);
+  const existingFamily = !isolated && process.env.GUARDIAN_DATA_FILE
+    ? path.resolve(process.env.GUARDIAN_DATA_FILE)
+    : undefined;
+  if (existingFamily && !fs.statSync(existingFamily, { throwIfNoEntry: false })?.isFile()) {
+    throw new Error(`Base da família não encontrada: ${existingFamily}`);
+  }
+  const familyFile = isolated ? path.join(runDir, 'familia.json')
+    : existingFamily ?? path.join(dataRoot, 'familia.json');
+  const running = await startApi('api', familyFile, e2e);
+  if (!existingFamily) await seedAccount(running.url);
   const component = app => `com.example.${app}.${suffix}/com.example.${app}.MainActivity`;
   function open(app) {
-    const result = send(['shell', 'am', 'start', '-W', '-n', component(app)], { capture: true, timeout: 60_000 });
-    if (!/^Status: ok\b/m.test(result.stdout)) throw new Error(`Não foi possível abrir ${app}.`);
+    let launchOutput;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const result = send(['shell', 'am', 'start', '-W', '-n', component(app)], {
+        capture: true, timeout: 60_000, allowFailure: true,
+      });
+      if (/^Status: ok\b/m.test(result.stdout)) return;
+      launchOutput = (result.stdout || result.stderr || '').trim();
+      if (/Error type 3|Permission Denial/.test(launchOutput)) break;
+    }
+    throw new Error(`Não foi possível abrir ${app}. ${launchOutput}`);
   }
   for (const app of ['guardian_pais', 'guardian_kids']) {
     say(`Preparando ${app} no Android…`);
     const cwd = path.join(root, 'apps', app);
+    if (maestro) prepareFlutterApp(flutter, cwd);
     run(flutter, ['build', 'apk', '--debug', '--no-pub', '--target-platform', target,
       `--dart-define=GUARDIAN_API_URL=http://10.0.2.2:${running.port}/api`,
       ...(e2e ? ['--dart-define=GUARDIAN_ENABLE_NOTIFICATION_FIXTURE=true'] : []),
@@ -283,9 +344,21 @@ async function main() {
     return;
   }
 
+  if (maestro) {
+    say('Maestro · Conferindo a abertura dos dois apps…');
+    run(maestro, ['--device', serial, 'test', '--debug-output', runDir,
+      '-e', 'APP_SUFFIX=maestro',
+      'docs/testes/pilotos/maestro/abertura-dos-apps.yaml'], {
+      env: { ...process.env, ANDROID_HOME: sdk },
+    });
+    return;
+  }
+
   say(`Os apps estão prontos no emulador. A API permanece ligada enquanto este Terminal estiver aberto.
-Conta fictícia no Pais: ${account.email}
-Senha de teste: ${account.password}
+Base da família: ${familyFile}
+${existingFamily
+  ? 'Entre no Pais com a conta em que os perfis foram cadastrados.'
+  : `Conta fictícia no Pais: ${account.email}\nSenha de teste: ${account.password}`}
 
 No Pais: crie um perfil em Filhos, configure Autorizações e gere um código.
 No Kids: cole o código e ative a análise em Proteção. Use --e2e para validar o

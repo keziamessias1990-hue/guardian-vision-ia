@@ -36,6 +36,27 @@ class MainActivity : FlutterActivity() {
                         }
                     }
                     "status" -> result.success(NotificationProtection.status(this))
+                    "usageAccess" -> result.success(ScreenTime.hasAccess(this))
+                    "usageAccessSettings" -> {
+                        startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                        result.success(null)
+                    }
+                    "screenTime" -> {
+                        val active = NotificationProtection.current(this)
+                        val sources = call.argument<List<String>>("sources").orEmpty().toSet()
+                        if (active == null || active.token != call.argument<String>("deviceToken") ||
+                            active.sources != sources || !ScreenTime.hasAccess(this)) {
+                            result.error("usage_unavailable", "Confira a proteção e o acesso ao uso.", null)
+                        } else {
+                            Thread {
+                                try {
+                                    result.success(ScreenTime.today(applicationContext, sources))
+                                } catch (_: Exception) {
+                                    result.error("usage_unavailable", "O Android não retornou o tempo de tela.", null)
+                                }
+                            }.start()
+                        }
+                    }
                     "access" -> {
                         startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                         result.success(null)

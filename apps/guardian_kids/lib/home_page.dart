@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'services/guardian_api.dart';
 import 'notification_settings.dart';
 import 'ui/usage/screen_time_demo_page.dart';
+import 'ui/usage/screen_time_sharing_page.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
@@ -182,6 +183,16 @@ class _HomePageState extends State<HomePage> {
                   onTap: () {
                     Navigator.pop(drawerContext);
                     _showScreenTime();
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.query_stats),
+                  title: const Text('Enviar tempo de tela'),
+                  onTap: () {
+                    Navigator.pop(drawerContext);
+                    Navigator.of(context).push<void>(
+                      MaterialPageRoute(builder: (_) => const ScreenTimeSharingPage()),
+                    );
                   },
                 ),
                 ListTile(
