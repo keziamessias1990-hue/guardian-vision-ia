@@ -130,21 +130,34 @@ function callToolList(emulator) {
 async function startApi(name, file, fixture = false) {
   const portFile = path.join(runDir, `${name}.port`);
   const log = path.join(runDir, `${name}.log`);
+  const alertOutage = fixture ? path.join(runDir, 'alert-outage.json') : '';
+  const outageLog = fixture ? path.join(runDir, 'alert-outage.jsonl') : '';
   const fd = fs.openSync(log, 'a');
   const child = spawn(process.execPath, ['-e', `
-    const { writeFileSync } = require('node:fs');
+    const { appendFileSync, existsSync, readFileSync, writeFileSync } = require('node:fs');
     const { NestFactory } = require('@nestjs/core');
     const { AppModule } = require('./dist/app.module');
     (async () => {
       const api = await NestFactory.create(AppModule);
       api.setGlobalPrefix('api');
+      const outage = process.env.GUARDIAN_ALERT_OUTAGE;
+      if (outage) {
+        api.use((req, res, next) => {
+          if (req.method !== 'POST' || req.path !== '/api/alerts' || !existsSync(outage)) return next();
+          const { until } = JSON.parse(readFileSync(outage, 'utf8'));
+          if (Date.now() >= until) return next();
+          appendFileSync(process.env.GUARDIAN_OUTAGE_LOG, JSON.stringify({ at: new Date().toISOString(), status: 503 }) + '\\n');
+          res.status(503).json({ message: 'Indisponibilidade simulada' });
+        });
+      }
       api.enableShutdownHooks();
       await api.listen(0, '127.0.0.1');
       writeFileSync(process.env.GUARDIAN_PORT_FILE, String(api.getHttpServer().address().port));
     })().catch(error => { console.error(error); process.exit(1); });
   `], {
     cwd: backend, env: { ...process.env, GUARDIAN_PORT_FILE: portFile,
-      GUARDIAN_DATA_FILE: file, GUARDIAN_TEST_FIXTURE: fixture ? '1' : '0' },
+      GUARDIAN_DATA_FILE: file, GUARDIAN_TEST_FIXTURE: fixture ? '1' : '0',
+      GUARDIAN_ALERT_OUTAGE: alertOutage, GUARDIAN_OUTAGE_LOG: outageLog },
     stdio: ['ignore', fd, fd],
   });
   fs.closeSync(fd);
@@ -158,7 +171,7 @@ async function startApi(name, file, fixture = false) {
       const port = fs.readFileSync(portFile, 'utf8');
       try {
         const response = await fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(2_000) });
-        if (response.ok) return { child, port, url: `http://127.0.0.1:${port}/api` };
+        if (response.ok) return { child, port, alertOutage, outageLog, url: `http://127.0.0.1:${port}/api` };
       } catch (_) { /* Nest may still be binding. */ }
     }
     await delay(400);

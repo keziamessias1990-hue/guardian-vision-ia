@@ -299,10 +299,31 @@ async function testAndroidFlow(context) {
     }
     evidence.push('Duas mensagens agrupadas foram entregues uma vez cada.');
 
+    say('E2E · Simulando uma falha transitória na entrega de alertas…');
+    const outageUntil = Date.now() + 12_000;
+    fs.writeFileSync(running.alertOutage, JSON.stringify({ until: outageUntil }));
+    await post(true);
+    await ui.until(() => fs.existsSync(running.outageLog), 'primeira tentativa durante a falha');
+    if ((await alerts()).length !== 3) throw new Error('A API aceitou um alerta durante a falha simulada.');
+    const recovered = await ui.until(async () =>
+      (await alerts()).find(alert => !afterBatch.some(old => old.id === alert.id)),
+    'alerta entregue após a retomada');
+    const recoveredAt = new Date().toISOString();
+    const failures = fs.readFileSync(running.outageLog, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    if (failures.length < 3 || Date.now() < outageUntil ||
+        recovered.source !== 'guardian-kids-notification' ||
+        recovered.category !== 'secret-sharing' || recovered.severity !== 'high') {
+      throw new Error('A recuperação não respeitou a janela de falha ou o contrato do alerta.');
+    }
+    await delay(3_000);
+    if ((await alerts()).length !== 4) throw new Error('A recuperação deveria acrescentar um único alerta.');
+    evidence.push('A API recusou tentativas durante a falha. Após a retomada chegou exatamente um alerta adicional.');
+
     open('guardian_pais');
     await ui.tab('Alertas');
     await ui.until(() => ui.find('Notificação analisada pelo Guardian Kids'), 'alerta do agente na interface do Pais');
     await ui.until(() => ui.find(childName), 'perfil associado ao alerta');
+    await ui.until(() => ui.find(recovered.occurredAt), 'horário do alerta recuperado exibido no Pais');
     capture('03-alerta-no-pais.png');
     evidence.push('O Guardian Pais exibiu o alerta do agente no perfil correto.');
     fs.writeFileSync(path.join(runDir, 'resultado-e2e.json'), JSON.stringify({
@@ -310,6 +331,7 @@ async function testAndroidFlow(context) {
       profile: { id: child.id, name: childName },
       activatedSources: expectedSources,
       protectionReport,
+      recovery: { outageUntil: new Date(outageUntil).toISOString(), failures, recoveredAt, alertTime: recovered.occurredAt, visibleInPais: true },
       alert: { id: received.id, category: received.category, severity: received.severity },
       checks: evidence,
     }, null, 2));

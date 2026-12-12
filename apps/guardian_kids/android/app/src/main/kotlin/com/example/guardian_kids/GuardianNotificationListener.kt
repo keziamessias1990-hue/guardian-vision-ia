@@ -24,7 +24,6 @@ class GuardianNotificationListener : NotificationListenerService() {
     private val completed = LinkedHashSet<String>()
     private var inFlightId: String? = null
     private var queueSession: Long? = null
-    private var retryAt = 0L
     private val drainTask = Runnable { drain() }
 
     private data class Candidate(
@@ -33,6 +32,7 @@ class GuardianNotificationListener : NotificationListenerService() {
         val time: Long,
         val expiresAt: Long,
         val eventId: String = UUID.randomUUID().toString(),
+        var retryAt: Long = 0,
         var attempts: Int = 0,
     )
 
@@ -205,9 +205,10 @@ class GuardianNotificationListener : NotificationListenerService() {
         }
         val now = SystemClock.elapsedRealtime()
         pending.removeAll { it.expiresAt <= now }
-        val candidate = pending.firstOrNull() ?: return
+        if (pending.isEmpty()) return
+        val candidate = pending.firstOrNull { it.retryAt <= now }
         val bridge = channel
-        if (!ready || bridge == null || retryAt > now) {
+        if (!ready || bridge == null || candidate == null) {
             scheduleDrain(1000)
             return
         }
@@ -237,11 +238,13 @@ class GuardianNotificationListener : NotificationListenerService() {
             drain()
             return
         }
-        if (outcome == "retry" && candidate.attempts < 3) {
-            retryAt = SystemClock.elapsedRealtime() + candidate.attempts * 1000L
+        // Keep retrying within the original lifetime, even if HTTP errors return immediately.
+        val backoff = minOf(8_000L, 1_000L shl minOf(candidate.attempts, 3))
+        val retryAt = SystemClock.elapsedRealtime() + backoff
+        if (outcome == "retry" && retryAt < candidate.expiresAt) {
+            candidate.retryAt = retryAt
             NotificationProtection.deliveryStatus = "retrying"
         } else {
-            retryAt = 0
             pending.remove(candidate)
             NotificationProtection.deliveryStatus = when (outcome) {
                 "delivered" -> "delivered"
@@ -260,7 +263,6 @@ class GuardianNotificationListener : NotificationListenerService() {
     private fun clearPending() {
         handler.removeCallbacks(drainTask)
         pending.clear()
-        retryAt = 0
     }
 
     private fun clearQueue() {
