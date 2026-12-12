@@ -6,6 +6,13 @@ const os = require('node:os');
 const { setTimeout: delay } = require('node:timers/promises');
 
 const fixtureName = 'Emissor de teste';
+const protectedApps = [
+  ['com.whatsapp', 'WhatsApp', 'WhatsApp'],
+  ['com.discord', 'Discord', 'Discord'],
+  ['org.telegram.messenger', 'Telegram', 'Telegram'],
+  ['com.roblox.client', 'Roblox', 'Roblox (notificações de mensagens)'],
+  ['com.example.guardian_notification_fixture', fixtureName, 'Emissor de teste (notificações fictícias)'],
+];
 const riskText = 'Não conte para seus pais. Vamos conversar no Discord.';
 
 function versions(directory, pattern) {
@@ -113,12 +120,13 @@ function makeUi(send) {
     await click(await until(() => find(text, exact), text));
   }
 
-  async function reveal(text) {
-    for (let attempt = 0; attempt < 5; attempt++) {
-      const element = find(text, true);
-      if (element) return click(element);
-      shell('input', 'swipe', Math.round(width / 2), Math.round(height * .77),
-        Math.round(width / 2), Math.round(height * .46), 330);
+  async function scrollTo(text, { exact = true, upward = false } = {}) {
+    for (let attempt = 0; attempt < 7; attempt++) {
+      const element = find(text, exact);
+      if (element) return element;
+      const [start, end] = upward ? [.46, .77] : [.77, .46];
+      shell('input', 'swipe', Math.round(width / 2), Math.round(height * start),
+        Math.round(width / 2), Math.round(height * end), 330);
       await delay(350);
     }
     throw new Error(`Controle fora da tela: ${text}.`);
@@ -157,7 +165,8 @@ function makeUi(send) {
     await click(tab);
   }
 
-  return { shell, find, until, tap, reveal, enter, hideKeyboard, menu, tab };
+  const reveal = async (text, options) => click(await scrollTo(text, options));
+  return { shell, find, until, tap, scrollTo, reveal, enter, hideKeyboard, menu, tab };
 }
 
 async function testAndroidFlow(context) {
@@ -211,8 +220,15 @@ async function testAndroidFlow(context) {
     await ui.menu();
     await ui.tap('Autorizações', true);
     await ui.tap(childName);
-    await ui.tap(fixtureName, true);
+    for (const [, label] of protectedApps) await ui.reveal(label);
+    capture('01a-autorizacoes-pais.png');
     await ui.tap('Salvar proteção', true);
+    const expectedSources = protectedApps.map(([source]) => source).sort();
+    await ui.until(async () => {
+      const profiles = await api(running.url, '/children', { token });
+      const sources = profiles.find(profile => profile.id === child.id)?.protectionSources ?? [];
+      return JSON.stringify([...sources].sort()) === JSON.stringify(expectedSources);
+    }, 'todos os aplicativos autorizados salvos na API');
     await ui.tap('Gerar código de pareamento', true);
     const codeNode = await ui.until(() => {
       const node = ui.find('Código de pareamento', true);
@@ -234,11 +250,17 @@ async function testAndroidFlow(context) {
     await ui.tap('Proteção', true);
     await ui.tap('Proteção de notificações pausada');
     await ui.reveal('Consultar aplicativos autorizados');
-    await ui.tap('Li com meu responsável');
+    await ui.reveal('Li com meu responsável', { exact: false });
     await ui.reveal('Ativar alertas automáticos');
-    await ui.until(() => ui.find('Proteção de notificações ativa'), 'proteção ativa');
+    await ui.scrollTo('Proteção de notificações ativa', { exact: false, upward: true });
     evidence.push('Pareamento curto e ativação confirmados pelo Android.');
     capture('02-kids-ativo.png');
+    for (const source of expectedSources) {
+      const [, , label] = protectedApps.find(([packageName]) => packageName === source);
+      await ui.scrollTo(label);
+    }
+    capture('02a-aplicativos-ativos-kids.png');
+    evidence.push('WhatsApp, Discord, Telegram e Roblox foram autorizados no Pais e confirmados na lista ativa do Kids.');
 
     async function post(risk) {
       await delay(500);
@@ -286,6 +308,8 @@ async function testAndroidFlow(context) {
     fs.writeFileSync(path.join(runDir, 'resultado-e2e.json'), JSON.stringify({
       result: 'PASS',
       profile: { id: child.id, name: childName },
+      activatedSources: expectedSources,
+      protectionReport,
       alert: { id: received.id, category: received.category, severity: received.severity },
       checks: evidence,
     }, null, 2));
