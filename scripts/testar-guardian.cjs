@@ -144,9 +144,16 @@ async function startApi(name, file, fixture = false) {
       if (outage) {
         api.use((req, res, next) => {
           if (req.method !== 'POST' || req.path !== '/api/alerts' || !existsSync(outage)) return next();
-          const { until } = JSON.parse(readFileSync(outage, 'utf8'));
+          const { until, mode } = JSON.parse(readFileSync(outage, 'utf8'));
           if (Date.now() >= until) return next();
-          appendFileSync(process.env.GUARDIAN_OUTAGE_LOG, JSON.stringify({ at: new Date().toISOString(), status: 503 }) + '\\n');
+          const record = event => appendFileSync(process.env.GUARDIAN_OUTAGE_LOG,
+            JSON.stringify({ at: new Date().toISOString(), ...event }) + '\\n');
+          if (mode === 'timeout') {
+            record({ mode, event: 'no_response' });
+            res.once('close', () => record({ mode, event: 'connection_closed' }));
+            return;
+          }
+          record({ mode: 'unavailable', status: 503 });
           res.status(503).json({ message: 'Indisponibilidade simulada' });
         });
       }

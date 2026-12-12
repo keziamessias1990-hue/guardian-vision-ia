@@ -319,11 +319,34 @@ async function testAndroidFlow(context) {
     if ((await alerts()).length !== 4) throw new Error('A recuperação deveria acrescentar um único alerta.');
     evidence.push('A API recusou tentativas durante a falha. Após a retomada chegou exatamente um alerta adicional.');
 
+    say('E2E · Simulando perda de resposta da API durante o envio…');
+    const timeoutUntil = Date.now() + 18_000;
+    fs.writeFileSync(running.alertOutage, JSON.stringify({ until: timeoutUntil, mode: 'timeout' }));
+    const timeoutEvents = () => fs.readFileSync(running.outageLog, 'utf8').trim().split('\n')
+      .map(line => JSON.parse(line)).filter(event => event.mode === 'timeout');
+    await post(true);
+    await ui.until(() => timeoutEvents().some(event => event.event === 'connection_closed'),
+      'conexão encerrada sem resposta pelo Kids');
+    if ((await alerts()).length !== 4) throw new Error('Um alerta foi aceito durante a perda de resposta.');
+    const afterTimeout = await ui.until(async () => (await alerts()).find(alert =>
+      alert.id !== recovered.id && !afterBatch.some(old => old.id === alert.id)),
+    'alerta entregue após a API voltar a responder');
+    const timeoutRecoveredAt = new Date().toISOString();
+    const events = timeoutEvents();
+    if (Date.now() < timeoutUntil || afterTimeout.source !== 'guardian-kids-notification' ||
+        afterTimeout.category !== 'secret-sharing' || afterTimeout.severity !== 'high') {
+      throw new Error('O alerta após o timeout diverge da janela de falha ou do contrato da API.');
+    }
+    await delay(3_000);
+    if ((await alerts()).length !== 5) throw new Error('A recuperação após o timeout deve acrescentar um único alerta.');
+    evidence.push('O Kids encerrou uma tentativa sem resposta e entregou um único alerta quando a API voltou.');
+
     open('guardian_pais');
     await ui.tab('Alertas');
     await ui.until(() => ui.find('Notificação analisada pelo Guardian Kids'), 'alerta do agente na interface do Pais');
     await ui.until(() => ui.find(childName), 'perfil associado ao alerta');
-    await ui.until(() => ui.find(recovered.occurredAt), 'horário do alerta recuperado exibido no Pais');
+    await ui.scrollTo(afterTimeout.occurredAt, { exact: false });
+    await ui.scrollTo(recovered.occurredAt, { exact: false });
     capture('03-alerta-no-pais.png');
     evidence.push('O Guardian Pais exibiu o alerta do agente no perfil correto.');
     fs.writeFileSync(path.join(runDir, 'resultado-e2e.json'), JSON.stringify({
@@ -331,6 +354,7 @@ async function testAndroidFlow(context) {
       profile: { id: child.id, name: childName },
       activatedSources: expectedSources,
       protectionReport,
+      timeoutRecovery: { outageUntil: new Date(timeoutUntil).toISOString(), events, recoveredAt: timeoutRecoveredAt, alertTime: afterTimeout.occurredAt, visibleInPais: true },
       recovery: { outageUntil: new Date(outageUntil).toISOString(), failures, recoveredAt, alertTime: recovered.occurredAt, visibleInPais: true },
       alert: { id: received.id, category: received.category, severity: received.severity },
       checks: evidence,
